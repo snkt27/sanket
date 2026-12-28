@@ -280,7 +280,14 @@ def load_bars_for_asset(asset, interval="15m", rng=None, offline_path=None):
     if not bars:
         raise DataError("No valid OHLCV bars returned for %s" % asset["symbol"])
     spot = float(meta.get("regularMarketPrice") or bars[-1]["c"])
-    prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or bars[0]["o"])
+    if meta.get("previousClose"):
+        prev_close = float(meta["previousClose"])
+    elif interval.lower() == "1d" and len(bars) >= 2:
+        prev_close = float(bars[-2]["c"])
+    else:
+        target_t = bars[-1]["t"] - 86400
+        closest = min(bars[:-1], key=lambda b: abs(b["t"] - target_t)) if len(bars) > 1 else bars[0]
+        prev_close = float(closest["c"])
     return bars, spot, prev_close, meta
 
 
@@ -438,6 +445,8 @@ def analyze_bars(asset, bars, spot, prev_close):
         bias = "RANGE"
         setup = "Mixed EMA/VWAP alignment; wait for clean break"
 
+    now_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    lag_minutes = round(max(0.0, (now_ts - bars[-1]["t"]) / 60.0), 1)
     return {
         "symbol": asset["symbol"],
         "yahoo": asset["yahoo"],
@@ -463,6 +472,7 @@ def analyze_bars(asset, bars, spot, prev_close):
         "bias": bias,
         "setup_note": setup,
         "bars_count": len(bars),
+        "lag_minutes": lag_minutes,
         "last_bar_utc": datetime.datetime.fromtimestamp(bars[-1]["t"], datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
 

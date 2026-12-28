@@ -141,7 +141,7 @@ export default function App() {
   useEffect(() => {
     void refreshCore(interval, activeSymbol);
     void refreshPortfolioAndAlerts();
-    const id = window.setInterval(() => void refreshCore(interval, activeSymbol), 30000);
+    const id = window.setInterval(() => void refreshCore(interval, activeSymbol), 15000);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [interval, activeSymbol]);
@@ -309,6 +309,11 @@ export default function App() {
                           <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>{activeSymbol} / {currency}</h1>
                           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{ASSET_META[activeSymbol]?.label}</span>
                           {activeScan && <span className={biasPillClass(activeScan.bias)}>{activeScan.bias}</span>}
+                          {activeScan && typeof activeScan.lag_minutes === 'number' && interval !== '1d' && (
+                            <span className={activeScan.lag_minutes >= 5 ? 'pill pill-warn mono' : 'pill pill-up mono'} title={`Last Yahoo Finance bar: ${activeScan.last_bar_utc}`}>
+                              {activeScan.lag_minutes >= 5 ? `~${Math.round(activeScan.lag_minutes)}m delayed` : 'Live'}
+                            </span>
+                          )}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 2 }}>
                           <span className="mono" style={{ fontSize: 22, fontWeight: 700 }}>
@@ -316,7 +321,7 @@ export default function App() {
                           </span>
                           {activeScan && (
                             <span className={`mono ${activeScan.change_pct >= 0 ? 'pill pill-up' : 'pill pill-down'}`}>
-                              {fmtPct(activeScan.change_pct)}
+                              {fmtPct(activeScan.change_pct)} (24h)
                             </span>
                           )}
                           {currency === 'INR' && activeScan && (

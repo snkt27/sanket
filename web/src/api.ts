@@ -26,6 +26,7 @@ export interface ScanItem {
   bias: 'BULLISH' | 'BEARISH' | 'OVERBOUGHT' | 'OVERSOLD' | 'RANGE';
   setup_note: string;
   bars_count: number;
+  lag_minutes?: number;
   last_bar_utc: string;
   spark: number[];
 }

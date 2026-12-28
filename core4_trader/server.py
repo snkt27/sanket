@@ -303,7 +303,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 for sym in [s.strip() for s in symbols_raw.split(",") if s.strip()]:
                     try:
                         asset = common.resolve_asset(sym)
-                        bars, spot, prev_close, _ = get_cached_bars(asset, interval=interval, ttl=20)
+                        bars, spot, prev_close, _ = get_cached_bars(asset, interval=interval, ttl=10)
                         item = common.analyze_bars(asset, bars, spot, prev_close)
                         item["spark"] = [round(b["c"], asset["decimals"]) for b in bars[-24:]]
                         results.append(item)
@@ -323,7 +323,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 interval = (qs.get("interval") or ["15m"])[0]
                 rng = (qs.get("range") or [None])[0]
                 asset = common.resolve_asset(sym)
-                bars, spot, prev_close, _ = get_cached_bars(asset, interval=interval, rng=rng, ttl=20)
+                bars, spot, prev_close, _ = get_cached_bars(asset, interval=interval, rng=rng, ttl=10)
                 closes = [b["c"] for b in bars]
                 ema9 = common.calc_ema(closes, 9)
                 ema21 = common.calc_ema(closes, 21)
