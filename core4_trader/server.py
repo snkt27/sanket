@@ -17,15 +17,19 @@ Usage:
 
 import argparse
 import datetime
+import email.utils
 import json
 import mimetypes
 import os
 import random
+import re
 import sys
 import threading
 import time
+import urllib.request
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -44,6 +48,176 @@ WEB_DIST = os.path.join(ROOT, "web", "dist")
 _CACHE_LOCK = threading.Lock()
 _BARS_CACHE = {}  # (yahoo, interval, rng) -> (ts, (bars, spot, prev_close, meta))
 _FX_CACHE = {"ts": 0.0, "rate": common.DEFAULT_INR_RATE}
+_NEWS_CACHE = {}  # sym -> (ts, items)
+
+NEWS_TAGS = (
+    ("macro", re.compile(r"\b(fed|fomc|cpi|pce|rate|yield|inflation|treasury|dollar|dxy|jobs|nfp|tariff|gold)\b", re.I)),
+    ("capital", re.compile(r"\b(etf|inflow|outflow|buyback|treasury|microstrategy|strategy|strive|raise|billion|million)\b", re.I)),
+    ("risk", re.compile(r"\b(hack|freeze|exploit|crash|liquidat|drop|plunge|zero|bankrupt|sec|lawsuit|ban|war|strike|bomb)\b", re.I)),
+    ("mining", re.compile(r"\b(mining|hashrate|difficulty|halving|validator|upgrade|staking)\b", re.I)),
+)
+
+
+def fetch_news_for_symbol(yahoo_sym, sym_label, ttl=90):
+    now = time.time()
+    with _CACHE_LOCK:
+        hit = _NEWS_CACHE.get(yahoo_sym)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    url = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US" % quote(yahoo_sym, safe="=-.")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; core4-day-trader/1.0)"})
+    items = []
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+        for node in root.findall("./channel/item")[:15]:
+            title = (node.findtext("title") or "").strip()
+            link = (node.findtext("link") or "").strip()
+            pub_raw = (node.findtext("pubDate") or "").strip()
+            ts = 0
+            pub_ist = pub_raw
+            if pub_raw:
+                try:
+                    dt = email.utils.parsedate_to_datetime(pub_raw)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=datetime.timezone.utc)
+                    ts = int(dt.timestamp())
+                    pub_ist = dt.astimezone(common.IST).strftime("%d %b %H:%M IST")
+                except Exception:
+                    pass
+            tags = [name for name, pat in NEWS_TAGS if pat.search(title)]
+            if title and link:
+                items.append({
+                    "symbol": sym_label,
+                    "yahoo": yahoo_sym,
+                    "title": title,
+                    "link": link,
+                    "ts": ts,
+                    "pub_ist": pub_ist,
+                    "tags": tags,
+                    "source": "Yahoo Finance RSS",
+                })
+    except Exception:
+        items = []
+    with _CACHE_LOCK:
+        _NEWS_CACHE[yahoo_sym] = (now, items)
+    return items
+
+
+TREND_RULES = {
+    "BTC":  {"default_sma": 50,  "buffer_pct": 1.0, "five_yr_pre": "+271.0%", "five_yr_post": "+127.9%", "max_dd": "30.7%", "bh_dd": "65.5%", "is_vda": True},
+    "ETH":  {"default_sma": 50,  "buffer_pct": 1.0, "five_yr_pre": "+233.2%", "five_yr_post": "+109.7%", "max_dd": "41.6%", "bh_dd": "72.5%", "is_vda": True},
+    "XAU":  {"default_sma": 50,  "buffer_pct": 1.0, "five_yr_pre": "+97.4%",  "five_yr_post": "+68.2%",  "max_dd": "14.7%", "bh_dd": "33.9%", "is_vda": False},
+    "PAXG": {"default_sma": 50,  "buffer_pct": 1.0, "five_yr_pre": "Tracks XAU", "five_yr_post": "VDA-taxed", "max_dd": "~15%", "bh_dd": "~34%", "is_vda": True},
+    "SOL":  {"default_sma": 200, "buffer_pct": 1.0, "five_yr_pre": "+179.4%", "five_yr_post": "+58.0%",  "max_dd": "58.3%", "bh_dd": "79.3%", "is_vda": True},
+}
+
+
+def compute_trend_shield(buffer_pct=1.0):
+    out = []
+    for sym in common.DEFAULT_SCAN_LIST:
+        asset = common.resolve_asset(sym)
+        rule = TREND_RULES[sym]
+        bars, spot, _, _ = get_cached_bars(asset, interval="1d", rng="1y", ttl=120)
+        closes = [b["c"] for b in bars]
+        sma50_v = common.calc_sma(closes, 50)[-1]
+        sma100_v = common.calc_sma(closes, 100)[-1]
+        sma200_v = common.calc_sma(closes, 200)[-1]
+        def_p = rule["default_sma"]
+        def_sma = {50: sma50_v, 100: sma100_v, 200: sma200_v}.get(def_p) or sma50_v or spot
+        trigger_up = def_sma * (1.0 + buffer_pct / 100.0)
+        trigger_dn = def_sma * (1.0 - buffer_pct / 100.0)
+        if spot > trigger_up:
+            signal = "LONG"
+        elif spot < trigger_dn:
+            signal = "CASH"
+        else:
+            signal = "BUFFER"
+        dist_pct = ((spot - trigger_up) / trigger_up) * 100.0 if trigger_up else 0.0
+        out.append({
+            "symbol": sym,
+            "yahoo": asset["yahoo"],
+            "name": asset["name"],
+            "price_usd": round(spot, asset["decimals"]),
+            "default_sma_period": def_p,
+            "default_sma": round(def_sma, asset["decimals"]),
+            "sma50": round(sma50_v, asset["decimals"]) if sma50_v else None,
+            "sma100": round(sma100_v, asset["decimals"]) if sma100_v else None,
+            "sma200": round(sma200_v, asset["decimals"]) if sma200_v else None,
+            "buffer_pct": buffer_pct,
+            "trigger_long": round(trigger_up, asset["decimals"]),
+            "trigger_cash": round(trigger_dn, asset["decimals"]),
+            "dist_to_trigger_pct": round(dist_pct, 2),
+            "signal": signal,
+            "is_vda": rule["is_vda"],
+            "backtest": {
+                "five_yr_pre": rule["five_yr_pre"],
+                "five_yr_post": rule["five_yr_post"],
+                "max_dd": rule["max_dd"],
+                "bh_dd": rule["bh_dd"],
+            },
+        })
+    return out
+
+
+def compute_entry_check(asset, interval="15m", setup="breakout", level=None, lookback=16):
+    bars, spot, _, _ = get_cached_bars(asset, interval=interval, ttl=10)
+    if len(bars) < lookback + 3:
+        raise ValueError("Not enough bars for entry check")
+    # Latest bar from Yahoo can be incomplete live tick; use bars[-2] as last COMPLETED candle
+    done = bars[-2]
+    prev_bars = bars[-(lookback + 2):-2]
+    range_high = max(b["h"] for b in prev_bars)
+    range_low = min(b["l"] for b in prev_bars)
+    avg_vol = sum(b["v"] for b in prev_bars) / len(prev_bars) if prev_bars else 0.0
+    vol_ratio = (done["v"] / avg_vol) if avg_vol > 0 else 0.0
+
+    target_level = float(level) if level not in (None, "", 0) else range_high
+    wick_only = False
+    status = "WAITING"
+    side = "long"
+    reason = "Last completed close (%s) has not closed above %s." % (common.fmt_usd(done["c"]), common.fmt_usd(target_level))
+
+    if setup == "breakdown":
+        side = "short"
+        target_level = float(level) if level not in (None, "", 0) else range_low
+        if done["c"] < target_level:
+            status = "TRIGGERED"
+            reason = "Completed %s bar CLOSED below %s at %s." % (interval, common.fmt_usd(target_level), common.fmt_usd(done["c"]))
+        elif done["l"] < target_level:
+            wick_only = True
+            reason = "Wick dipped below %s (%s) but candle closed back inside at %s - NOT a valid trigger." % (common.fmt_usd(target_level), common.fmt_usd(done["l"]), common.fmt_usd(done["c"]))
+        else:
+            reason = "Last completed close (%s) is still above breakdown level %s." % (common.fmt_usd(done["c"]), common.fmt_usd(target_level))
+    else:
+        if done["c"] > target_level:
+            status = "TRIGGERED"
+            reason = "Completed %s bar CLOSED above %s at %s." % (interval, common.fmt_usd(target_level), common.fmt_usd(done["c"]))
+        elif done["h"] > target_level:
+            wick_only = True
+            reason = "Wick poked above %s (%s) but candle closed back below at %s - NOT a valid trigger." % (common.fmt_usd(target_level), common.fmt_usd(done["h"]), common.fmt_usd(done["c"]))
+
+    bar_ist = datetime.datetime.fromtimestamp(done["t"], datetime.timezone.utc).astimezone(common.IST).strftime("%d %b %H:%M IST")
+    return {
+        "symbol": asset["symbol"],
+        "yahoo": asset["yahoo"],
+        "interval": interval,
+        "setup": setup,
+        "side": side,
+        "status": status,
+        "wick_only": wick_only,
+        "level": round(target_level, asset["decimals"]),
+        "range_high": round(range_high, asset["decimals"]),
+        "range_low": round(range_low, asset["decimals"]),
+        "last_closed_price": round(done["c"], asset["decimals"]),
+        "last_closed_high": round(done["h"], asset["decimals"]),
+        "last_closed_low": round(done["l"], asset["decimals"]),
+        "last_closed_ist": bar_ist,
+        "live_spot": round(spot, asset["decimals"]),
+        "vol_ratio": round(vol_ratio, 2),
+        "reason": reason,
+    }
 
 
 def get_cached_bars(asset, interval="15m", rng=None, ttl=25):
@@ -346,6 +520,45 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "rsi14": rsi[-160:],
                     },
                 })
+
+            if path == "/api/news":
+                sym_q = (qs.get("symbol") or ["ALL"])[0].upper()
+                if sym_q == "ALL":
+                    syms = common.DEFAULT_SCAN_LIST
+                else:
+                    syms = [common.resolve_asset(sym_q)["symbol"]]
+                seen = set()
+                items = []
+                for s in syms:
+                    asset = common.resolve_asset(s)
+                    for it in fetch_news_for_symbol(asset["yahoo"], asset["symbol"], ttl=90):
+                        if it["link"] in seen:
+                            continue
+                        seen.add(it["link"])
+                        items.append(it)
+                items.sort(key=lambda x: x.get("ts", 0), reverse=True)
+                return self._send_json(200, {
+                    "symbol": sym_q,
+                    "count": len(items),
+                    "items": items[:40],
+                })
+
+            if path == "/api/trend-shield":
+                buf = float((qs.get("buffer_pct") or ["1.0"])[0])
+                cfg = common.load_config(CONFIG_PATH)
+                return self._send_json(200, {
+                    "buffer_pct": buf,
+                    "inr_rate": get_cached_inr(cfg),
+                    "signals": compute_trend_shield(buffer_pct=buf),
+                })
+
+            if path == "/api/entry-check":
+                asset = common.resolve_asset((qs.get("symbol") or ["BTC"])[0])
+                interval = (qs.get("interval") or ["15m"])[0]
+                setup = (qs.get("setup") or ["breakout"])[0]
+                level_q = (qs.get("level") or [None])[0]
+                lookback = int((qs.get("lookback") or ["16"])[0])
+                return self._send_json(200, compute_entry_check(asset, interval=interval, setup=setup, level=level_q, lookback=lookback))
 
             if path == "/api/alerts":
                 return self._send_json(200, {"alerts": load_alerts()})

@@ -3,9 +3,12 @@ import {
   Activity,
   BarChart3,
   Clock,
+  Crosshair,
   History,
   Moon,
+  Newspaper,
   RefreshCw,
+  Shield,
   ShieldCheck,
   Sun,
   TrendingUp,
@@ -19,6 +22,7 @@ import type {
   ConfigData,
   CoreSymbol,
   Currency,
+  EntryCheckResponse,
   PaperState,
   ScanResponse,
   TradePlan,
@@ -30,8 +34,10 @@ import { Sparkline } from './components/Sparkline';
 import { TimeMachineView } from './views/TimeMachineView';
 import { PortfolioAlertsView } from './views/PortfolioAlertsView';
 import { SettingsView } from './views/SettingsView';
+import { NewsView } from './views/NewsView';
+import { TrendTaxView } from './views/TrendTaxView';
 
-type TabKey = 'markets' | 'desk' | 'timemachine' | 'portfolio' | 'settings';
+type TabKey = 'markets' | 'desk' | 'trend' | 'news' | 'timemachine' | 'portfolio' | 'settings';
 
 const CHECKLIST_ITEMS = [
   { id: 'htf', label: 'Higher-TF (1h/4h) trend aligns with entry bias' },
@@ -85,6 +91,13 @@ export default function App() {
   const [planLoading, setPlanLoading] = useState(false);
   const [checklist, setChecklist] = useState<Record<string, boolean>>({});
   const [istTime, setIstTime] = useState<string>('');
+
+  // 24/7 Entry Timer state
+  const [entrySym, setEntrySym] = useState<CoreSymbol>('BTC');
+  const [entrySetup, setEntrySetup] = useState<'breakout' | 'breakdown'>('breakout');
+  const [entryLevel, setEntryLevel] = useState<string>('');
+  const [entryResult, setEntryResult] = useState<EntryCheckResponse | null>(null);
+  const [entryLoading, setEntryLoading] = useState(false);
 
   // Toasts
   const [toasts, setToasts] = useState<{ id: number; msg: string; tone: 'up' | 'down' | 'warn' | 'info' }[]>([]);
@@ -165,9 +178,29 @@ export default function App() {
     }
   };
 
+  const runEntryCheck = async (sym = entrySym, setup = entrySetup, level = entryLevel) => {
+    setEntryLoading(true);
+    try {
+      const res = await api.entryCheck({
+        symbol: sym,
+        interval,
+        setup,
+        level: level.trim() || undefined,
+      });
+      setEntryResult(res);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Entry check failed', 'down');
+    } finally {
+      setEntryLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'desk' && !planResult) {
       void runPlan();
+    }
+    if (tab === 'desk' && !entryResult) {
+      void runEntryCheck();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
@@ -277,6 +310,12 @@ export default function App() {
           </button>
           <button type="button" className={`nav-tab ${tab === 'desk' ? 'active' : ''}`} onClick={() => setTab('desk')}>
             <Activity size={15} /> Day Trader Desk
+          </button>
+          <button type="button" className={`nav-tab ${tab === 'trend' ? 'active' : ''}`} onClick={() => setTab('trend')}>
+            <Shield size={15} /> Trend &amp; Tax
+          </button>
+          <button type="button" className={`nav-tab ${tab === 'news' ? 'active' : ''}`} onClick={() => setTab('news')}>
+            <Newspaper size={15} /> News
           </button>
           <button type="button" className={`nav-tab ${tab === 'timemachine' ? 'active' : ''}`} onClick={() => setTab('timemachine')}>
             <History size={15} /> Time Machine
@@ -792,8 +831,140 @@ export default function App() {
                   <button type="button" className="btn" onClick={() => setChecklist({})}>Reset Checklist</button>
                 </div>
               </div>
+
+              {/* 24/7 Entry Timer */}
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Crosshair size={16} color="var(--accent)" />
+                      24/7 Entry Timer (Closed-Candle Trigger)
+                    </h2>
+                    <p className="card-sub">
+                      Checks the latest <strong>completed</strong> {interval} bar (<span className="mono">bars[-2]</span>) — ignores intrabar wicks via <span className="mono">/api/entry-check</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={entryLoading}
+                    onClick={() => void runEntryCheck()}
+                  >
+                    {entryLoading ? 'Checking…' : 'Check Closed Candle'}
+                  </button>
+                </div>
+                <div className="card-pad stack-md">
+                  <div className="form-grid-3">
+                    <div className="field">
+                      <label htmlFor="et-sym">Asset</label>
+                      <select
+                        id="et-sym"
+                        className="select"
+                        value={entrySym}
+                        onChange={(e) => {
+                          const s = e.target.value as CoreSymbol;
+                          setEntrySym(s);
+                          void runEntryCheck(s, entrySetup, entryLevel);
+                        }}
+                      >
+                        <option value="BTC">BTC</option>
+                        <option value="ETH">ETH</option>
+                        <option value="XAU">XAU (Gold)</option>
+                        <option value="PAXG">PAXG (24/7 Gold)</option>
+                        <option value="SOL">SOL</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="et-setup">Setup</label>
+                      <select
+                        id="et-setup"
+                        className="select"
+                        value={entrySetup}
+                        onChange={(e) => {
+                          const st = e.target.value as 'breakout' | 'breakdown';
+                          setEntrySetup(st);
+                          void runEntryCheck(entrySym, st, entryLevel);
+                        }}
+                      >
+                        <option value="breakout">Breakout (Long above range high)</option>
+                        <option value="breakdown">Breakdown (Short below range low)</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="et-level">Custom Level USD (optional)</label>
+                      <input
+                        id="et-level"
+                        className="input mono"
+                        type="number"
+                        step="any"
+                        placeholder="Auto (20-bar high/low)"
+                        value={entryLevel}
+                        onChange={(e) => setEntryLevel(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  {entryResult && (
+                    <div className="stack-sm">
+                      <div className={entryResult.status === 'TRIGGERED' ? 'verdict-banner verdict-pass' : 'metric-box'} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <span className={entryResult.status === 'TRIGGERED' ? 'pill pill-up mono' : 'pill pill-muted mono'}>
+                            {entryResult.status}
+                          </span>
+                          <span style={{ fontWeight: 600, fontSize: 13 }}>{entryResult.reason}</span>
+                          {entryResult.wick_only && (
+                            <span className="pill pill-warn">Wick Only — No Close Beyond Level</span>
+                          )}
+                        </div>
+                        <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                          Closed {entryResult.last_closed_ist}
+                        </span>
+                      </div>
+
+                      <div className="stat-row-4">
+                        <div className="metric-box">
+                          <div className="metric-label">Trigger Level</div>
+                          <div className="metric-val mono" style={{ fontSize: 14 }}>{fmtMoney(entryResult.level, currency, inrRate)}</div>
+                          <div className="metric-sub mono">Range {fmtMoney(entryResult.range_low, currency, inrRate, { decimals: 0 })} – {fmtMoney(entryResult.range_high, currency, inrRate, { decimals: 0 })}</div>
+                        </div>
+                        <div className="metric-box">
+                          <div className="metric-label">Last Closed Close</div>
+                          <div className="metric-val mono" style={{ fontSize: 14 }}>{fmtMoney(entryResult.last_closed_price, currency, inrRate)}</div>
+                          <div className="metric-sub mono">H {fmtMoney(entryResult.last_closed_high, currency, inrRate, { decimals: 0 })} · L {fmtMoney(entryResult.last_closed_low, currency, inrRate, { decimals: 0 })}</div>
+                        </div>
+                        <div className="metric-box">
+                          <div className="metric-label">Live Forming Spot</div>
+                          <div className="metric-val mono" style={{ fontSize: 14 }}>{fmtMoney(entryResult.live_spot, currency, inrRate)}</div>
+                          <div className="metric-sub">{entryResult.side.toUpperCase()} · {entryResult.interval}</div>
+                        </div>
+                        <div className="metric-box">
+                          <div className="metric-label">Volume Ratio</div>
+                          <div className="metric-val mono" style={{ fontSize: 14, color: entryResult.vol_ratio >= 1.2 ? 'var(--up)' : 'var(--fg)' }}>
+                            {entryResult.vol_ratio.toFixed(2)}×
+                          </div>
+                          <div className="metric-sub">vs 20-bar avg volume</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
+
+          {tab === 'trend' && (
+            <TrendTaxView
+              currency={currency}
+              inrRate={inrRate}
+              onOpenChart={(s) => {
+                setActiveSymbol(s);
+                setTab('markets');
+              }}
+              notify={notify}
+            />
+          )}
+
+          {tab === 'news' && <NewsView notify={notify} />}
 
           {tab === 'timemachine' && (
             <TimeMachineView

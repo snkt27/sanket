@@ -236,4 +236,74 @@ export const api = {
   resetPaper: (mode: 'seeded' | 'fresh') => req<{ state: PaperState; prices: Record<string, number> }>('/api/paper-reset', { method: 'POST', body: JSON.stringify({ mode }) }),
   config: () => req<ConfigData>('/api/config'),
   saveConfig: (body: Partial<ConfigData>) => req<ConfigData>('/api/config', { method: 'POST', body: JSON.stringify(body) }),
+  news: (symbol = 'ALL') => req<NewsResponse>(`/api/news?symbol=${encodeURIComponent(symbol)}`),
+  trendShield: (bufferPct = 1.0) => req<TrendShieldResponse>(`/api/trend-shield?buffer_pct=${encodeURIComponent(String(bufferPct))}`),
+  entryCheck: (params: { symbol: string; interval: string; setup: string; level?: string }) => req<EntryCheckResponse>(`/api/entry-check?${toQuery(params)}`),
 };
+
+export interface NewsItem {
+  symbol: string;
+  yahoo: string;
+  title: string;
+  link: string;
+  ts: number;
+  pub_ist: string;
+  tags: string[];
+  source: string;
+}
+
+export interface NewsResponse {
+  symbol: string;
+  count: number;
+  items: NewsItem[];
+}
+
+export interface TrendSignal {
+  symbol: CoreSymbol;
+  yahoo: string;
+  name: string;
+  price_usd: number;
+  default_sma_period: number;
+  default_sma: number;
+  sma50: number | null;
+  sma100: number | null;
+  sma200: number | null;
+  buffer_pct: number;
+  trigger_long: number;
+  trigger_cash: number;
+  dist_to_trigger_pct: number;
+  signal: 'LONG' | 'CASH' | 'BUFFER';
+  is_vda: boolean;
+  backtest: {
+    five_yr_pre: string;
+    five_yr_post: string;
+    max_dd: string;
+    bh_dd: string;
+  };
+}
+
+export interface TrendShieldResponse {
+  buffer_pct: number;
+  inr_rate: number;
+  signals: TrendSignal[];
+}
+
+export interface EntryCheckResponse {
+  symbol: CoreSymbol;
+  yahoo: string;
+  interval: string;
+  setup: string;
+  side: 'long' | 'short';
+  status: 'TRIGGERED' | 'WAITING';
+  wick_only: boolean;
+  level: number;
+  range_high: number;
+  range_low: number;
+  last_closed_price: number;
+  last_closed_high: number;
+  last_closed_low: number;
+  last_closed_ist: string;
+  live_spot: number;
+  vol_ratio: number;
+  reason: string;
+}
