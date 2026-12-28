@@ -2,6 +2,23 @@
 
 Adapted from **[Jakeschincariol/day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)** (MIT License) for intraday day trading of **Bitcoin (`BTC-USD`)**, **Ethereum (`ETH-USD`)**, **Gold (`GC=F` COMEX futures & `PAXG-USD` 24/7 gold)**, and **Solana (`SOL-USD`)** using free public Yahoo Finance v8 data, Python standard library only, no API keys, and paper trading by default.
 
+## Web App (Full-Stack Website)
+
+Build the React + Vite frontend (`web/`) and serve both the UI and the live Python API from one command (zero `pip install` dependencies):
+
+```bash
+npm --prefix web install
+npm --prefix web run build
+python3 core4_trader/server.py --port 8000
+```
+
+Then open `http://localhost:8000`. It serves:
+- **Charts & Trade**: live Yahoo Finance OHLCV candles/line chart (`EMA 9`, `EMA 21`, `VWAP`, `SMA 20`, `S1/P/R1`, `Vol`, `RSI 14`), USD/INR toggle, dark/light theme, and persisted paper order ticket.
+- **Day Trader Desk**: IST session clock, Core 4 live scanner, fractional exit planner & `PASS`/`BLOCK` risk gate (`/api/plan`), and pre-trade checklist.
+- **Time Machine**: real 10,000-replay Monte Carlo simulator on 60 days of Yahoo Finance bars with percentile fan chart and outcome histogram (`/api/timemachine`).
+- **Portfolio & Alerts**: KPIs, allocation donut, equity curve, open limit orders, trade history CSV export, and live Yahoo price alerts.
+- **Risk Settings**: edit `trader/config.json` guardrails live (paper mode locked).
+
 ## Quickstart (Core 4 CLI)
 
 All commands run with Python 3.8+ and zero `pip install` dependencies:
