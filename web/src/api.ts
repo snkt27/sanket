@@ -237,9 +237,34 @@ export const api = {
   config: () => req<ConfigData>('/api/config'),
   saveConfig: (body: Partial<ConfigData>) => req<ConfigData>('/api/config', { method: 'POST', body: JSON.stringify(body) }),
   news: (symbol = 'ALL') => req<NewsResponse>(`/api/news?symbol=${encodeURIComponent(symbol)}`),
+  publicPulse: () => req<PublicPulseResponse>('/api/public-pulse'),
   trendShield: (bufferPct = 1.0) => req<TrendShieldResponse>(`/api/trend-shield?buffer_pct=${encodeURIComponent(String(bufferPct))}`),
   entryCheck: (params: { symbol: string; interval: string; setup: string; level?: string }) => req<EntryCheckResponse>(`/api/entry-check?${toQuery(params)}`),
 };
+
+export interface CalendarEvent {
+  name: string;
+  currency: string;
+  impact: string;
+  date_ist: string;
+  mins_away: number | null;
+  forecast: string;
+  previous: string;
+  url: string;
+}
+
+export interface PublicPulseResponse {
+  catalog_repo: string;
+  catalog_stars: number;
+  updated_ist: string;
+  fear_greed: { value: number; label: string } | null;
+  mempool_fees: { fastest: number; half_hour: number; economy: number } | null;
+  gold_spot: { price_usd: number; updated_at: string } | null;
+  fx_frankfurter: { rate: number; date: string } | null;
+  coingecko: Record<string, { usd: number; inr: number; change_24h: number }>;
+  calendar: CalendarEvent[];
+  sources: string[];
+}
 
 export interface NewsItem {
   symbol: string;

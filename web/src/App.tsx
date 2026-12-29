@@ -249,7 +249,7 @@ export default function App() {
             </div>
             <div style={{ minWidth: 0 }}>
               <div className="brand-title">PulseTrade</div>
-              <div className="brand-sub">Core 4 Day Trader · BTC · ETH · Gold · SOL · Live Yahoo Feed</div>
+              <div className="brand-sub">Core 4 Day Trader · public-apis (507k+ ★) · Binance Vision · Gold-API · Frankfurter</div>
             </div>
           </div>
 
@@ -564,7 +564,7 @@ export default function App() {
                 <div className="card-header">
                   <div>
                     <h2 className="card-title">Core 4 Live Market Overview</h2>
-                    <p className="card-sub">Real Yahoo Finance v8 feed · Timeframe {interval} · 1 USD = ₹{inrRate.toFixed(2)}</p>
+                    <p className="card-sub">Keyless feeds from public-apis/public-apis (Binance Vision, Gold-API, Frankfurter) + Yahoo fallback · TF {interval} · 1 USD = ₹{inrRate.toFixed(2)}</p>
                   </div>
                 </div>
                 <div className="table-wrap">
@@ -1003,7 +1003,7 @@ export default function App() {
 
       <footer className="footer">
         <div className="container" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}>
-          <span>Live data via free Yahoo Finance v8 endpoints (BTC-USD, ETH-USD, GC=F, PAXG-USD, SOL-USD, INR=X). Paper mode only — not financial advice.</span>
+          <span>Live keyless data via public-apis/public-apis (507k+ ★): Binance Vision, CoinGecko, Gold-API, Frankfurter, PipAtlas, Mempool.space &amp; Alternative.me (+ Yahoo fallback). Paper mode only — not financial advice.</span>
           <span>Adapted from Jakeschincariol/day-trader-skill (MIT)</span>
         </div>
       </footer>

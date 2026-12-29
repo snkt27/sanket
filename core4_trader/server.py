@@ -49,6 +49,135 @@ _CACHE_LOCK = threading.Lock()
 _BARS_CACHE = {}  # (yahoo, interval, rng) -> (ts, (bars, spot, prev_close, meta))
 _FX_CACHE = {"ts": 0.0, "rate": common.DEFAULT_INR_RATE}
 _NEWS_CACHE = {}  # sym -> (ts, items)
+_PULSE_CACHE = {"ts": 0.0, "data": None}
+
+
+def fetch_public_pulse(ttl=60):
+    """Aggregate keyless market-context feeds sourced from public-apis/public-apis (507k+ stars)."""
+    now = time.time()
+    with _CACHE_LOCK:
+        if _PULSE_CACHE["data"] is not None and now - _PULSE_CACHE["ts"] < ttl:
+            return _PULSE_CACHE["data"]
+
+    pulse = {
+        "catalog_repo": "public-apis/public-apis",
+        "catalog_stars": 507107,
+        "updated_ist": datetime.datetime.now(common.IST).strftime("%d %b %H:%M IST"),
+        "fear_greed": None,
+        "mempool_fees": None,
+        "gold_spot": None,
+        "fx_frankfurter": None,
+        "coingecko": {},
+        "calendar": [],
+        "sources": [],
+    }
+
+    # 1. Crypto Fear & Greed Index (Alternative.me)
+    try:
+        fg = common.fetch_json_url("https://api.alternative.me/fng/?limit=1", timeout=6)
+        item = (fg.get("data") or [{}])[0]
+        if item.get("value") is not None:
+            pulse["fear_greed"] = {
+                "value": int(item["value"]),
+                "label": item.get("value_classification") or "",
+            }
+            pulse["sources"].append("Alternative.me")
+    except Exception:
+        pass
+
+    # 2. Bitcoin Mempool Fees (Mempool.space — listed in public-apis)
+    try:
+        mp = common.fetch_json_url("https://mempool.space/api/v1/fees/recommended", timeout=6)
+        if mp.get("fastestFee") is not None:
+            pulse["mempool_fees"] = {
+                "fastest": int(mp["fastestFee"]),
+                "half_hour": int(mp.get("halfHourFee") or mp["fastestFee"]),
+                "economy": int(mp.get("economyFee") or mp["fastestFee"]),
+            }
+            pulse["sources"].append("Mempool.space")
+    except Exception:
+        pass
+
+    # 3. Live Spot Gold XAU/USD (gold-api.com)
+    xau_p, xau_ts = common.fetch_gold_spot(timeout=6)
+    if xau_p:
+        pulse["gold_spot"] = {"price_usd": round(xau_p, 2), "updated_at": xau_ts}
+        pulse["sources"].append("Gold-API")
+
+    # 4. ECB Reference USD/INR (Frankfurter — listed in public-apis)
+    try:
+        fx = common.fetch_json_url("https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR", timeout=6)
+        inr = (fx.get("rates") or {}).get("INR")
+        if inr:
+            pulse["fx_frankfurter"] = {"rate": round(float(inr), 4), "date": fx.get("date") or ""}
+            pulse["sources"].append("Frankfurter")
+    except Exception:
+        pass
+
+    # 5. CoinGecko USD + INR cross-check (listed in public-apis)
+    try:
+        cg = common.fetch_json_url(
+            "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,pax-gold&vs_currencies=usd,inr&include_24hr_change=true",
+            timeout=6,
+        )
+        cg_map = {"BTC": "bitcoin", "ETH": "ethereum", "PAXG": "pax-gold", "SOL": "solana"}
+        for sym, cid in cg_map.items():
+            row = cg.get(cid)
+            if row and row.get("usd"):
+                pulse["coingecko"][sym] = {
+                    "usd": float(row["usd"]),
+                    "inr": float(row.get("inr") or 0),
+                    "change_24h": round(float(row.get("usd_24h_change") or 0), 2),
+                }
+        if pulse["coingecko"]:
+            pulse["sources"].append("CoinGecko")
+    except Exception:
+        pass
+
+    # 6. Economic Calendar JSON (PipAtlas / ForexFactory — listed in public-apis)
+    try:
+        cal = common.fetch_json_url("https://pipatlas.com/api/calendar", timeout=6)
+        events = []
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        for ev in (cal.get("events") or []):
+            cur = (ev.get("currency") or "").upper()
+            imp = ev.get("impact") or ""
+            if cur not in ("USD", "EUR", "INR") or imp == "Holiday":
+                continue
+            raw_dt = ev.get("date") or ""
+            dt_ist = raw_dt
+            mins_away = None
+            try:
+                dt = datetime.datetime.fromisoformat(raw_dt)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                mins_away = int(round((dt - now_dt).total_seconds() / 60.0))
+                if mins_away < -180:
+                    continue
+                dt_ist = dt.astimezone(common.IST).strftime("%d %b %H:%M IST")
+            except Exception:
+                pass
+            events.append({
+                "name": ev.get("name") or "",
+                "currency": cur,
+                "impact": imp,
+                "date_ist": dt_ist,
+                "mins_away": mins_away,
+                "forecast": ev.get("forecast") or "",
+                "previous": ev.get("previous") or "",
+                "url": ev.get("url") or "",
+            })
+        events.sort(key=lambda x: (x["mins_away"] if x["mins_away"] is not None else 999999))
+        pulse["calendar"] = events[:15]
+        if events:
+            pulse["sources"].append("PipAtlas")
+    except Exception:
+        pass
+
+    with _CACHE_LOCK:
+        _PULSE_CACHE["ts"] = now
+        _PULSE_CACHE["data"] = pulse
+    return pulse
 
 NEWS_TAGS = (
     ("macro", re.compile(r"\b(fed|fomc|cpi|pce|rate|yield|inflation|treasury|dollar|dxy|jobs|nfp|tariff|gold)\b", re.I)),
@@ -477,8 +606,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 for sym in [s.strip() for s in symbols_raw.split(",") if s.strip()]:
                     try:
                         asset = common.resolve_asset(sym)
-                        bars, spot, prev_close, _ = get_cached_bars(asset, interval=interval, ttl=10)
-                        item = common.analyze_bars(asset, bars, spot, prev_close)
+                        bars, spot, prev_close, meta = get_cached_bars(asset, interval=interval, ttl=10)
+                        item = common.analyze_bars(asset, bars, spot, prev_close, source=(meta or {}).get("_source"))
                         item["spark"] = [round(b["c"], asset["decimals"]) for b in bars[-24:]]
                         results.append(item)
                     except Exception as exc:
@@ -497,14 +626,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 interval = (qs.get("interval") or ["15m"])[0]
                 rng = (qs.get("range") or [None])[0]
                 asset = common.resolve_asset(sym)
-                bars, spot, prev_close, _ = get_cached_bars(asset, interval=interval, rng=rng, ttl=10)
+                bars, spot, prev_close, meta = get_cached_bars(asset, interval=interval, rng=rng, ttl=10)
                 closes = [b["c"] for b in bars]
                 ema9 = common.calc_ema(closes, 9)
                 ema21 = common.calc_ema(closes, 21)
                 sma20 = common.calc_sma(closes, 20)
                 vwap = common.calc_vwap(bars, session_reset_utc=True)
                 rsi = common.calc_rsi(closes, 14)
-                analysis = common.analyze_bars(asset, bars, spot, prev_close)
+                analysis = common.analyze_bars(asset, bars, spot, prev_close, source=(meta or {}).get("_source"))
                 cfg = common.load_config(CONFIG_PATH)
                 return self._send_json(200, {
                     "asset": asset,
@@ -520,6 +649,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "rsi14": rsi[-160:],
                     },
                 })
+
+            if path == "/api/public-pulse":
+                return self._send_json(200, fetch_public_pulse(ttl=60))
 
             if path == "/api/news":
                 sym_q = (qs.get("symbol") or ["ALL"])[0].upper()
