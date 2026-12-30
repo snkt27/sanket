@@ -1,5 +1,6 @@
-"""Shared Yahoo Finance data, technical indicators, IST session clock, and config helpers
-for Core 4 intraday trading: BTC, ETH, Gold (GC=F / PAXG-USD), and SOL.
+"""Shared market data (public-apis/public-apis keyless feeds + Yahoo Finance fallback),
+technical indicators, IST session clock, and config helpers for Core 4 intraday trading:
+BTC, ETH, Gold (GC=F / XAU spot / PAXG-USD), and SOL.
 
 Standard library only. Python 3.8+ compatible.
 """
@@ -16,6 +17,25 @@ DEFAULT_INR_RATE = 93.51
 DEFAULT_FEE_RATE = 0.001  # 0.10% spot fee
 
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30), name="IST")
+
+BINANCE_MAP = {
+    "BTC": "BTCUSDT",
+    "ETH": "ETHUSDT",
+    "PAXG": "PAXGUSDT",
+    "SOL": "SOLUSDT",
+}
+
+BINANCE_INTERVALS = {
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1h",
+    "1H": "1h",
+    "4h": "4h",
+    "4H": "4h",
+    "1d": "1d",
+    "1D": "1d",
+}
 
 ASSETS = {
     "BTC": {
@@ -206,8 +226,109 @@ def fetch_yahoo_chart(yahoo_symbol, rng="10d", interval="15m", timeout=10, pause
     raise DataError("Failed to fetch %s: %s" % (yahoo_symbol, last_err))
 
 
+def fetch_json_url(url, timeout=8):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "PulseTrade/1.0 (+https://github.com/public-apis/public-apis)"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _binance_limit(interval, rng):
+    iv = interval.lower()
+    r = (rng or "").lower()
+    if iv == "1d":
+        if r in ("2y", "5y", "max"):
+            return 750
+        if r == "1y":
+            return 370
+        return 240
+    if r == "60d":
+        return 1000
+    if r == "30d":
+        return 720
+    if r == "20d":
+        return 960
+    return 240
+
+
+def fetch_binance_bars(binance_sym, interval="15m", rng=None, timeout=8):
+    """Fetch zero-lag public OHLCV bars and 24h prev close from Binance Vision."""
+    b_iv = BINANCE_INTERVALS.get(interval, "15m")
+    limit = _binance_limit(interval, rng)
+    k_url = "https://data-api.binance.vision/api/v3/klines?symbol=%s&interval=%s&limit=%d" % (
+        urllib.request.quote(binance_sym),
+        urllib.request.quote(b_iv),
+        limit,
+    )
+    raw = fetch_json_url(k_url, timeout=timeout)
+    if not isinstance(raw, list) or not raw:
+        raise DataError("Empty Binance klines for %s" % binance_sym)
+    bars = []
+    for k in raw:
+        bars.append({
+            "t": int(k[0]) // 1000,
+            "o": float(k[1]),
+            "h": float(k[2]),
+            "l": float(k[3]),
+            "c": float(k[4]),
+            "v": float(k[5]),
+        })
+    spot = bars[-1]["c"]
+    prev_close = None
+    try:
+        t_url = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=%s" % urllib.request.quote(binance_sym)
+        ticker = fetch_json_url(t_url, timeout=5)
+        if ticker.get("lastPrice"):
+            spot = float(ticker["lastPrice"])
+        if ticker.get("prevClosePrice"):
+            prev_close = float(ticker["prevClosePrice"])
+    except Exception:
+        pass
+    if prev_close is None:
+        if interval.lower() == "1d" and len(bars) >= 2:
+            prev_close = bars[-2]["c"]
+        else:
+            target_t = bars[-1]["t"] - 86400
+            closest = min(bars[:-1], key=lambda b: abs(b["t"] - target_t)) if len(bars) > 1 else bars[0]
+            prev_close = closest["c"]
+    meta = {
+        "regularMarketPrice": spot,
+        "previousClose": prev_close,
+        "_source": "Binance Vision",
+    }
+    return bars, spot, prev_close, meta
+
+
+def fetch_gold_spot(timeout=6):
+    """Fetch live spot XAU/USD from gold-api.com (no key, seconds lag)."""
+    try:
+        data = fetch_json_url("https://api.gold-api.com/price/XAU", timeout=timeout)
+        price = float(data.get("price") or 0)
+        if price > 500:
+            return price, data.get("updatedAt") or ""
+    except Exception:
+        pass
+    return None, ""
+
+
 def fetch_usd_inr(fallback=DEFAULT_INR_RATE):
-    """Fetch live USD/INR from Yahoo Finance (INR=X), falling back gracefully."""
+    """Fetch live USD/INR via Frankfurter (ECB) -> Currency-api -> Yahoo INR=X."""
+    try:
+        data = fetch_json_url("https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR", timeout=6)
+        rate = float((data.get("rates") or {}).get("INR") or 0)
+        if rate > 40:
+            return round(rate, 4)
+    except Exception:
+        pass
+    try:
+        data = fetch_json_url("https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json", timeout=6)
+        rate = float((data.get("usd") or {}).get("inr") or 0)
+        if rate > 40:
+            return round(rate, 4)
+    except Exception:
+        pass
     try:
         res = fetch_yahoo_chart("INR=X", rng="2d", interval="1d", timeout=6, pause=0.1)
         price = res.get("meta", {}).get("regularMarketPrice")
@@ -260,7 +381,13 @@ def parse_bars(result, aggregate_4h=False):
 
 
 def load_bars_for_asset(asset, interval="15m", rng=None, offline_path=None):
-    """Load OHLCV bars from Yahoo Finance or an offline Yahoo JSON file."""
+    """Load OHLCV bars from public-apis keyless feeds (Binance Vision / Gold-API) with Yahoo fallback."""
+    if not offline_path and asset["symbol"] in BINANCE_MAP:
+        try:
+            return fetch_binance_bars(BINANCE_MAP[asset["symbol"]], interval=interval, rng=rng)
+        except Exception:
+            pass
+
     agg_4h = interval.lower() == "4h"
     y_interval = INTERVAL_ALIASES.get(interval, interval)
     y_range = rng or INTERVAL_TO_RANGE.get(interval, "10d")
@@ -275,12 +402,26 @@ def load_bars_for_asset(asset, interval="15m", rng=None, offline_path=None):
     else:
         res = fetch_yahoo_chart(asset["yahoo"], rng=y_range, interval=y_interval)
 
-    meta = res.get("meta") or {}
+    meta = dict(res.get("meta") or {})
+    meta["_source"] = "Yahoo Finance"
     bars = parse_bars(res, aggregate_4h=agg_4h)
     if not bars:
         raise DataError("No valid OHLCV bars returned for %s" % asset["symbol"])
     spot = float(meta.get("regularMarketPrice") or bars[-1]["c"])
-    prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or bars[0]["o"])
+    if not offline_path and asset["symbol"] == "XAU":
+        live_xau, updated_at = fetch_gold_spot(timeout=5)
+        if live_xau and abs(live_xau - spot) / spot < 0.06:
+            spot = live_xau
+            meta["_source"] = "Yahoo + Gold-API"
+            meta["_gold_api_updated"] = updated_at
+    if meta.get("previousClose"):
+        prev_close = float(meta["previousClose"])
+    elif interval.lower() == "1d" and len(bars) >= 2:
+        prev_close = float(bars[-2]["c"])
+    else:
+        target_t = bars[-1]["t"] - 86400
+        closest = min(bars[:-1], key=lambda b: abs(b["t"] - target_t)) if len(bars) > 1 else bars[0]
+        prev_close = float(closest["c"])
     return bars, spot, prev_close, meta
 
 
@@ -395,7 +536,7 @@ def ist_session(now_utc=None):
     }
 
 
-def analyze_bars(asset, bars, spot, prev_close):
+def analyze_bars(asset, bars, spot, prev_close, source=None):
     closes = [b["c"] for b in bars]
     ema9_arr = calc_ema(closes, 9)
     ema21_arr = calc_ema(closes, 21)
@@ -438,6 +579,11 @@ def analyze_bars(asset, bars, spot, prev_close):
         bias = "RANGE"
         setup = "Mixed EMA/VWAP alignment; wait for clean break"
 
+    now_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    if source in ("Binance Vision", "Yahoo + Gold-API"):
+        lag_minutes = 0.0
+    else:
+        lag_minutes = round(max(0.0, (now_ts - bars[-1]["t"]) / 60.0), 1)
     return {
         "symbol": asset["symbol"],
         "yahoo": asset["yahoo"],
@@ -463,6 +609,8 @@ def analyze_bars(asset, bars, spot, prev_close):
         "bias": bias,
         "setup_note": setup,
         "bars_count": len(bars),
+        "lag_minutes": lag_minutes,
+        "source": source or "Yahoo Finance",
         "last_bar_utc": datetime.datetime.fromtimestamp(bars[-1]["t"], datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
 
