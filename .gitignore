@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+trader/core4_scan.json
+trader/core4_alerts.json
+trader/plan.json
+trader/orders.json
+trader/timemachine.json
+trader/paper_state.json
+trader/state/
+web/node_modules/
+web/dist/
+
